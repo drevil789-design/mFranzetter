@@ -28,7 +28,7 @@ label.l{display:block;font-size:13px;color:var(--mute);margin:10px 0 4px}
 .chip[aria-pressed=true]{background:var(--navy);color:#fff;border-color:var(--navy)}
 @media(prefers-color-scheme:dark){:root:not([data-theme=light]) .chip[aria-pressed=true]{background:var(--acc);border-color:var(--acc);color:#04121a}}
 :root[data-theme=dark] .chip[aria-pressed=true]{background:var(--acc);border-color:var(--acc);color:#04121a}
-.seg{display:grid;grid-template-columns:1fr 1fr;border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.seg{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border:1px solid var(--line);border-radius:12px;overflow:hidden}
 .seg button{min-height:44px;border:0;background:transparent;color:var(--ink);font:inherit;font-weight:600;cursor:pointer}
 .seg button[aria-pressed=true]{background:var(--navy);color:#fff}
 .row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}
@@ -83,6 +83,7 @@ progress{width:100%;height:6px;margin-top:10px}
     <div class="seg" id="modeSeg">
       <button data-m="hourly" aria-pressed="false">Stündlich</button>
       <button data-m="daily" aria-pressed="true">Täglich</button>
+      <button data-m="monthly" aria-pressed="false">Monatlich</button>
     </div>
     <label class="l">Zeitraum</label>
     <div class="chips" id="presets"></div>
@@ -133,6 +134,13 @@ progress{width:100%;height:6px;margin-top:10px}
     <div class="checks" id="parList"></div>
   </section>
   <section class="card">
+    <h2>Klimamittel</h2>
+    <div class="checks"><label><input type="checkbox" id="normIn">Mit langjährigem Mittel vergleichen</label></div>
+    <label class="l" for="normPer">Bezugszeitraum</label>
+    <select id="normPer"><option>1991-2020</option><option>1981-2010</option><option>1971-2000</option><option>1961-1990</option></select>
+    <p class="msg">Gilt für tägliche und monatliche Abfragen. Das Mittel wird je Ort einmal abgerufen (1 Anfrage) und danach auf dem Gerät gespeichert.</p>
+  </section>
+  <section class="card">
     <h2>Konfiguration sichern</h2>
     <div class="bar" style="margin-top:0">
       <button class="btn sm" id="expDl">Als Datei speichern</button>
@@ -161,29 +169,45 @@ const DEFAULT_CONFIG = {
     {name: "Lichterfelde (Schorfheide)", lat: "52.87", lon: "13.76", alt: "60"},
     {name: "Kleinmachnow", lat: "52.40", lon: "13.22", alt: "45"}
   ],
-  params: ["prcp"]
+  params: ["prcp"],
+  normals: true,
+  normPeriod: "1991-2020"
 };
 
 // Messgrößen: Felder je Abtastrate (Meteostat JSON API)
 const PARAMS = {
-  temp: {lbl: "Temperatur", unit: "°C", h: "temp", d: "tavg", band: ["tmin", "tmax"]},
+  temp: {lbl: "Temperatur", unit: "°C", h: "temp", d: "tavg", m: "tavg", band: ["tmin", "tmax"]},
   dwpt: {lbl: "Taupunkt", unit: "°C", h: "dwpt"},
   rhum: {lbl: "Relative Feuchte", unit: "%", h: "rhum"},
-  prcp: {lbl: "Niederschlag", unit: "mm", h: "prcp", d: "prcp", bar: true, sum: true},
+  prcp: {lbl: "Niederschlag", unit: "mm", h: "prcp", d: "prcp", m: "prcp", bar: true, sum: true},
   snow: {lbl: "Schneehöhe", unit: "mm", h: "snow", d: "snow"},
-  wspd: {lbl: "Windgeschwindigkeit", unit: "km/h", h: "wspd", d: "wspd"},
+  wspd: {lbl: "Windgeschwindigkeit", unit: "km/h", h: "wspd", d: "wspd", m: "wspd"},
   wpgt: {lbl: "Spitzenböe", unit: "km/h", h: "wpgt", d: "wpgt"},
   wdir: {lbl: "Windrichtung", unit: "°", h: "wdir", d: "wdir", dots: true},
-  pres: {lbl: "Luftdruck", unit: "hPa", h: "pres", d: "pres"},
-  tsun: {lbl: "Sonnenscheindauer", unit: "min", h: "tsun", d: "tsun", bar: true, sum: true}
+  pres: {lbl: "Luftdruck", unit: "hPa", h: "pres", d: "pres", m: "pres"},
+  tsun: {lbl: "Sonnenscheindauer", unit: "min", h: "tsun", d: "tsun", m: "tsun", bar: true, sum: true}
 };
 const COLORS = ["#2a7fd4", "#e8452c", "#2aa6ad", "#c99a06", "#8a4fd8", "#3a9a4a"];
 const PRESETS = {
   hourly: [["24 h", 1], ["3 Tage", 3], ["7 Tage", 7], ["30 Tage", 30]],
-  daily: [["30 Tage", 30], ["3 Monate", 91], ["1 Jahr", 365], ["5 Jahre", 1826]]
+  daily: [["30 Tage", 30], ["3 Monate", 91], ["1 Jahr", 365], ["5 Jahre", 1826]],
+  monthly: [["12 Monate", 12], ["3 Jahre", 36], ["10 Jahre", 120], ["30 Jahre", 360]] // in Monaten
 };
-const CHUNK = {hourly: 30, daily: 365}; // max. Tage pro API-Anfrage
-const LIMIT = {hourly: 366, daily: 365 * 30};
+const LIMIT = {hourly: [366, "Stündliche Daten: höchstens 1 Jahr auf einmal."], daily: [365 * 30, "Tägliche Daten: höchstens 30 Jahre auf einmal."], monthly: [365 * 100, "Höchstens 100 Jahre auf einmal."]};
+const MK = {hourly: "h", daily: "d", monthly: "m"}; // Feldschlüssel in PARAMS
+// Zeitraum in API-Anfragen zerlegen: stündlich 30 Tage, täglich 1 Jahr, monatlich 10 Jahre (monatsgenau)
+function chunks(mode, from, to) {
+  const out = [];
+  if (mode === "monthly") {
+    for (let s = new Date(from.getFullYear(), from.getMonth(), 1); s <= to; s = new Date(s.getFullYear(), s.getMonth() + 120, 1)) {
+      const e = new Date(s.getFullYear(), s.getMonth() + 120, 0); out.push([s, e < to ? e : to]);
+    }
+  } else {
+    const n = mode === "hourly" ? 30 : 365;
+    for (let s = from; s <= to; s = addDays(s, n)) { const e = addDays(s, n - 1); out.push([s, e < to ? e : to]); }
+  }
+  return out;
+}
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -195,7 +219,7 @@ const pad = n => String(n).padStart(2, "0");
 const ymd = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const parseYmd = s => { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d); };
 const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
-const fmt = (v, u) => v == null || isNaN(v) ? "–" : `${v.toLocaleString("de-DE", {maximumFractionDigits: 1})} ${u}`;
+const fmt = (v, u) => v == null || isNaN(v) ? "–" : `${v.toLocaleString("de-DE", {maximumFractionDigits: 1})}\u00a0${u}`;
 
 let cfg = Object.assign(structuredClone(DEFAULT_CONFIG), store.get("ms-config", {}));
 let ui = Object.assign({mode: "daily", sel: [0, 1], preset: 0}, store.get("ms-ui", {}));
@@ -249,8 +273,10 @@ function noteQuota(r) {
 }
 function queryCost() {
   if (!$("from").value || !$("to").value) return 0;
-  const span = Math.round((parseYmd($("to").value) - parseYmd($("from").value)) / 864e5) + 1;
-  return span < 1 ? 0 : ui.sel.length * Math.ceil(span / CHUNK[ui.mode]);
+  const from = parseYmd($("from").value), to = parseYmd($("to").value);
+  if (to < from) return 0;
+  const norm = useNormals(ui.mode) ? ui.sel.filter(i => cfg.locations[i] && !getNormCache(cfg.locations[i])).length : 0;
+  return ui.sel.length * chunks(ui.mode, from, to).length + norm;
 }
 function renderQuota() {
   $("quota").classList.toggle("hidden", !cfg.apiKey);
@@ -268,9 +294,9 @@ function renderQuota() {
   $("qcost").textContent = c ? `Diese Abfrage: ${c === 1 ? "1 Anfrage" : `bis zu ${c} Anfragen`}` + (c > left ? " – mehr als noch verfügbar!" : "") : "";
 }
 function applyPreset(i) {
-  const days = PRESETS[ui.mode][i][1], today = new Date();
+  const n = PRESETS[ui.mode][i][1], today = new Date();
   $("to").value = ymd(today);
-  $("from").value = ymd(addDays(today, -(days - 1)));
+  $("from").value = ymd(ui.mode === "monthly" ? new Date(today.getFullYear(), today.getMonth() - (n - 1), 1) : addDays(today, -(n - 1)));
 }
 $("locChips").onclick = e => {
   const b = e.target.closest("[data-i]"); if (!b) return;
@@ -306,47 +332,68 @@ async function api(path, params) {
   return j;
 }
 function demoRows(loc, mode, from, to, li) {
-  const rows = [], step = mode === "hourly" ? 3600e3 : 864e5;
+  const rows = [], pts = [];
   let seed = (li + 1) * 9301;
   const rnd = () => (seed = (seed * 9301 + 49297) % 233280) / 233280;
-  for (let t = from.getTime(); t < addDays(to, 1).getTime(); t += step) {
-    const d = new Date(t), doy = (t / 864e5) % 365.25, hr = d.getHours();
+  if (mode === "monthly") for (let d = new Date(from.getFullYear(), from.getMonth(), 1); d <= to; d = new Date(d.getFullYear(), d.getMonth() + 1, 1)) pts.push(d);
+  else for (let t = from.getTime(); t < addDays(to, 1).getTime(); t += mode === "hourly" ? 3600e3 : 864e5) pts.push(new Date(t));
+  for (const d of pts) {
+    const t = d.getTime(), doy = (t / 864e5) % 365.25, hr = d.getHours();
     const season = 9 - 9 * Math.cos((doy - 15) / 365.25 * 2 * Math.PI) + li;
     const day = mode === "hourly" ? -4 * Math.cos((hr - 3) / 24 * 2 * Math.PI) : 0;
-    const temp = +(season + day + (rnd() - .5) * 4).toFixed(1);
-    const rain = rnd() < .25 ? +(rnd() * (mode === "hourly" ? 2 : 12)).toFixed(1) : 0;
+    const temp = +(season + day + (rnd() - .5) * (mode === "monthly" ? 2 : 4)).toFixed(1);
+    const rain = mode === "monthly" ? +(15 + rnd() * 80).toFixed(1) : rnd() < .25 ? +(rnd() * (mode === "hourly" ? 2 : 12)).toFixed(1) : 0;
     const time = mode === "hourly" ? `${ymd(d)} ${pad(hr)}:00:00` : ymd(d);
     rows.push({time, date: time, temp, tavg: temp, tmin: +(temp - 3 - rnd() * 3).toFixed(1), tmax: +(temp + 3 + rnd() * 3).toFixed(1),
       dwpt: +(temp - 4 - rnd() * 3).toFixed(1), rhum: Math.round(60 + rnd() * 35), prcp: rain, snow: 0,
       wspd: +(8 + rnd() * 20).toFixed(1), wpgt: +(20 + rnd() * 35).toFixed(1), wdir: Math.round(180 + (rnd() - .5) * 200),
-      pres: +(1013 + 8 * Math.sin(t / 864e5 / 4) + (rnd() - .5) * 2).toFixed(1), tsun: Math.round(rnd() * (mode === "hourly" ? 60 : 480))});
+      pres: +(1013 + 8 * Math.sin(t / 864e5 / 4) + (rnd() - .5) * 2).toFixed(1), tsun: Math.round(rnd() * ({hourly: 60, daily: 480, monthly: 12000})[mode])});
   }
   return rows;
 }
+const locBase = loc => loc.station ? {station: loc.station} : {lat: loc.lat, lon: loc.lon, ...(loc.alt !== "" && loc.alt != null ? {alt: loc.alt} : {})};
 async function fetchLoc(loc, mode, from, to, li, onStep) {
   if (!cfg.apiKey) { onStep(); return demoRows(loc, mode, from, to, li); }
-  const kind = loc.station ? "stations" : "point";
-  const base = loc.station ? {station: loc.station} : {lat: loc.lat, lon: loc.lon, ...(loc.alt !== "" && loc.alt != null ? {alt: loc.alt} : {})};
-  const rows = [];
-  for (let s = from; s <= to; s = addDays(s, CHUNK[mode])) {
-    const e = addDays(s, CHUNK[mode] - 1) < to ? addDays(s, CHUNK[mode] - 1) : to;
-    const p = {...base, start: ymd(s), end: ymd(e), ...(mode === "hourly" ? {tz: cfg.tz} : {})};
-    const j = await api(`/${kind}/${mode}`, p);
+  const kind = loc.station ? "stations" : "point", rows = [];
+  for (const [s, e] of chunks(mode, from, to)) {
+    const j = await api(`/${kind}/${mode}`, {...locBase(loc), start: ymd(s), end: ymd(e), ...(mode === "hourly" ? {tz: cfg.tz} : {})});
     rows.push(...(j.data || []));
     onStep();
   }
   return rows;
+}
+
+// ---------- Klimamittel (12 Monatswerte je Ort, dauerhaft gespeichert) ----------
+const useNormals = mode => cfg.normals && mode !== "hourly";
+const normKey = loc => `${cfg.apiKey ? "" : "demo|"}${cfg.normPeriod}|${loc.station || `${loc.lat},${loc.lon},${loc.alt || ""}`}`;
+const getNormCache = loc => store.get("ms-normals", {})[normKey(loc)];
+async function fetchNormals(loc, li) {
+  const hit = getNormCache(loc); if (hit) return hit;
+  let months;
+  if (!cfg.apiKey) {
+    months = Array.from({length: 12}, (_, i) => { const tavg = +(9 - 9 * Math.cos((i * 30.4) / 365.25 * 2 * Math.PI) + li).toFixed(1);
+      return {tavg, tmin: tavg - 4, tmax: tavg + 4, prcp: Math.round(40 + 20 * Math.sin((i - 3) / 12 * 2 * Math.PI)), wspd: 14, pres: 1015, tsun: 3000 + 6000 * Math.sin(i / 11 * Math.PI)}; });
+  } else {
+    const [start, end] = cfg.normPeriod.split("-");
+    const j = await api(`/${loc.station ? "stations" : "point"}/normals`, {...locBase(loc), start, end});
+    months = Array(12).fill(null);
+    for (const r of j.data || []) if (r.month >= 1 && r.month <= 12 && (!r.start || String(r.start) === start)) months[r.month - 1] = r;
+    if (!months.some(Boolean)) return null;
+  }
+  const all = store.get("ms-normals", {}); all[normKey(loc)] = months; store.set("ms-normals", all);
+  return months;
 }
 $("go").onclick = async () => {
   const msg = $("qmsg"); msg.className = "msg";
   const locs = ui.sel.map(i => cfg.locations[i]).filter(Boolean);
   if (!locs.length) { msg.className = "msg err"; msg.textContent = "Bitte mindestens einen Ort wählen."; return; }
   if (!$("from").value || !$("to").value) { msg.className = "msg err"; msg.textContent = "Bitte Zeitraum angeben."; return; }
-  const from = parseYmd($("from").value), to = parseYmd($("to").value);
+  let from = parseYmd($("from").value); const to = parseYmd($("to").value);
+  if (ui.mode === "monthly") from = new Date(from.getFullYear(), from.getMonth(), 1);
   const span = Math.round((to - from) / 864e5) + 1;
   if (span < 1) { msg.className = "msg err"; msg.textContent = "„Von“ liegt nach „Bis“."; return; }
-  if (span > LIMIT[ui.mode]) { msg.className = "msg err"; msg.textContent = ui.mode === "hourly" ? "Stündliche Daten: höchstens 1 Jahr auf einmal." : "Höchstens 30 Jahre auf einmal."; return; }
-  const steps = locs.length * (cfg.apiKey ? Math.ceil(span / CHUNK[ui.mode]) : 1);
+  if (span > LIMIT[ui.mode][0]) { msg.className = "msg err"; msg.textContent = LIMIT[ui.mode][1]; return; }
+  const steps = Math.max(1, cfg.apiKey ? queryCost() : locs.length);
   let done = 0;
   const pr = $("prog"); pr.max = steps; pr.value = 0; pr.classList.remove("hidden");
   $("go").disabled = true; msg.textContent = "Lade Daten …";
@@ -355,7 +402,12 @@ $("go").onclick = async () => {
     const series = [];
     for (const [k, loc] of locs.entries()) {
       const rows = await fetchLoc(loc, mode, from, to, ui.sel[k], () => { pr.value = ++done; msg.textContent = `Lade Daten … ${done}/${steps}`; });
-      series.push({loc, rows, color: COLORS[k % COLORS.length]});
+      let norm = null;
+      if (useNormals(mode)) {
+        try { const had = getNormCache(loc); norm = await fetchNormals(loc, ui.sel[k]); if (!had && cfg.apiKey) { pr.value = ++done; } }
+        catch (e) { if (/Anfragelimit|Schlüssel/.test(e.message)) throw e; } // fehlendes Mittel blockiert die Abfrage nicht
+      }
+      series.push({loc, rows, norm, color: COLORS[k % COLORS.length]});
     }
     lastResult = {mode, series};
     draw(lastResult);
@@ -364,7 +416,7 @@ $("go").onclick = async () => {
   } catch (err) {
     msg.className = "msg err";
     msg.textContent = err.message === "Failed to fetch" ? "Keine Verbindung zur API (Netzwerk oder Host prüfen)." : err.message;
-  } finally { $("go").disabled = false; pr.classList.add("hidden"); }
+  } finally { $("go").disabled = false; pr.classList.add("hidden"); renderQuota(); }
 };
 
 // ---------- Diagramme ----------
@@ -373,35 +425,53 @@ function draw({mode, series}) {
   const times = [...new Set(series.flatMap(s => s.rows.map(r => r.time || r.date)))].sort();
   const labels = times.map(t => {
     const [d, h] = t.split(" "), [y, m, dd] = d.split("-");
-    return mode === "hourly" ? `${dd}.${m}. ${h.slice(0, 5)}` : `${dd}.${m}.${y.slice(2)}`;
+    return mode === "hourly" ? `${dd}.${m}. ${(h || "").slice(0, 5)}` : mode === "monthly" ? `${m}/${y.slice(2)}` : `${dd}.${m}.${y.slice(2)}`;
   });
   const idx = new Map(times.map((t, i) => [t, i]));
-  const keys = cfg.params.filter(k => PARAMS[k] && PARAMS[k][mode[0]]);
-  const skipped = cfg.params.filter(k => PARAMS[k] && !PARAMS[k][mode[0]]).map(k => PARAMS[k].lbl);
+  const mk = MK[mode];
+  const keys = cfg.params.filter(k => PARAMS[k] && PARAMS[k][mk]);
+  const skipped = cfg.params.filter(k => PARAMS[k] && !PARAMS[k][mk]).map(k => PARAMS[k].lbl);
+  const monthOf = t => +t.slice(5, 7) - 1;
+  const dim = t => new Date(+t.slice(0, 4), +t.slice(5, 7), 0).getDate();
   const dark = matchMedia("(prefers-color-scheme: dark)").matches && document.documentElement.dataset.theme !== "light" || document.documentElement.dataset.theme === "dark";
   const grid = dark ? "#243056" : "#e4e8f2", tick = dark ? "#9aa3c2" : "#5b6481";
   const col = (s, f) => { const a = new Array(times.length).fill(null); for (const r of s.rows) { const v = r[f]; a[idx.get(r.time || r.date)] = v == null ? null : +v; } return a; };
 
   $("charts").innerHTML = keys.map(k => `<section class="card chart"><h3>${PARAMS[k].lbl}<span>${PARAMS[k].unit}</span></h3><div class="fig"><canvas id="c-${k}"></canvas></div><div class="stats" id="s-${k}"></div></section>`).join("")
-    + (skipped.length ? `<p class="msg">Nur stündlich verfügbar: ${esc(skipped.join(", "))}</p>` : "");
+    + (skipped.length ? `<p class="msg">Bei dieser Abtastrate nicht verfügbar: ${esc(skipped.join(", "))}</p>` : "")
+    + (useNormals(mode) && series.some(s => !s.norm) ? `<p class="msg">Klimamittel nicht verfügbar für: ${esc(series.filter(s => !s.norm).map(s => s.loc.name).join(", "))}</p>` : "");
   $("exportBar").classList.toggle("hidden", !keys.length);
 
   for (const k of keys) {
-    const P = PARAMS[k], f = P[mode[0]], ds = [];
+    const P = PARAMS[k], f = P[mk], ds = [];
     const st = [];
     series.forEach((s, si) => {
       const vals = col(s, f), name = s.loc.name || s.loc.station;
-      if (mode === "daily" && P.band) {
+      if (mode !== "hourly" && P.band) {
         ds.push({label: name + " min", data: col(s, P.band[0]), borderWidth: 0, pointRadius: 0, backgroundColor: s.color + "22", fill: false, spanGaps: true, band: true});
         ds.push({label: name + " max", data: col(s, P.band[1]), borderWidth: 0, pointRadius: 0, backgroundColor: s.color + "22", fill: "-1", spanGaps: true, band: true});
       }
       ds.push({label: name, data: vals, type: P.bar ? "bar" : "line", borderColor: s.color, backgroundColor: P.bar ? s.color + "cc" : s.color,
         borderWidth: P.dots ? 0 : 2, pointRadius: P.dots ? 2 : 0, showLine: !P.dots, tension: .25, spanGaps: mode === "hourly" ? 3 : 1, hitRadius: 6});
+      const nv = t => s.norm?.[monthOf(t)]?.[P.m];
+      if (s.norm && P.m && (mode === "monthly" || !P.sum))
+        ds.push({label: name + " Klimamittel", data: times.map(t => nv(t) ?? null), type: "line", borderColor: s.color, borderDash: [6, 4], borderWidth: 1.5,
+          pointRadius: 0, backgroundColor: "transparent", stepped: mode === "daily" ? "middle" : false, spanGaps: true, norm: true});
       const nums = vals.filter(v => v != null);
-      const lo = Math.min(...nums), hi = Math.max(...nums), sum = nums.reduce((a, b) => a + b, 0);
+      const lo = Math.min(...nums), hi = Math.max(...nums), sum = nums.reduce((a, b) => a + b, 0), mean = sum / nums.length;
+      // Vergleich mit dem Klimamittel über dieselben Tage/Monate, für die Messwerte vorliegen
+      let cmp = "";
+      if (s.norm && P.m && nums.length) {
+        let exp = 0, n = 0;
+        times.forEach((t, i) => { const v = nv(t); if (vals[i] == null || v == null) return; exp += P.sum && mode === "daily" ? v / dim(t) : v; n++; });
+        if (n) {
+          if (P.sum) cmp = `Klimamittel ${fmt(exp, P.unit)} → <b>${exp ? Math.round(sum / exp * 100) + "\u00a0%" : "–"}</b>`;
+          else { const d = mean - exp / n; cmp = `Klimamittel ${fmt(exp / n, P.unit)} → <b>${d >= 0 ? "+" : ""}${fmt(d, P.unit)}</b>`; }
+        }
+      }
       st.push(`<div><span class="dot" style="background:${s.color}"></span>${esc(name)}<br>` + (nums.length
-        ? (P.sum ? `Summe <b>${fmt(sum, P.unit)}</b> · Max <b>${fmt(hi, P.unit)}</b>` : `Ø <b>${fmt(sum / nums.length, P.unit)}</b> · ${fmt(lo, "")}…${fmt(hi, P.unit)}`)
-        : "keine Werte") + `</div>`);
+        ? (P.sum ? `Summe <b>${fmt(sum, P.unit)}</b> · Max <b>${fmt(hi, P.unit)}</b>` : `Ø <b>${fmt(mean, P.unit)}</b> · ${fmt(lo, "")}…${fmt(hi, P.unit)}`)
+        : "keine Werte") + (cmp ? `<br>${cmp}` : "") + `</div>`);
     });
     $("s-" + k).innerHTML = st.join("");
     charts.push(new Chart($("c-" + k), {
@@ -411,7 +481,7 @@ function draw({mode, series}) {
         responsive: true, maintainAspectRatio: false, animation: false, normalized: true,
         interaction: {mode: "index", intersect: false},
         plugins: {
-          legend: {display: series.length > 1, labels: {color: tick, boxWidth: 12, filter: i => !ds[i.datasetIndex].band}},
+          legend: {display: series.length > 1 || ds.some(d => d.norm), labels: {color: tick, boxWidth: 12, filter: i => !ds[i.datasetIndex].band}},
           tooltip: {callbacks: {label: c => `${c.dataset.label}: ${fmt(c.parsed.y, P.unit)}`}}
         },
         scales: {
@@ -426,7 +496,7 @@ function draw({mode, series}) {
 $("csv").onclick = () => {
   if (!lastResult) return;
   const {mode, series} = lastResult;
-  const fields = [...new Set(cfg.params.flatMap(k => { const P = PARAMS[k]; return P[mode[0]] ? [P[mode[0]], ...(mode === "daily" && P.band ? P.band : [])] : []; }))];
+  const fields = [...new Set(cfg.params.flatMap(k => { const P = PARAMS[k]; return P[MK[mode]] ? [P[MK[mode]], ...(mode !== "hourly" && P.band ? P.band : [])] : []; }))];
   const lines = ["ort;zeit;" + fields.join(";")];
   for (const s of series) for (const r of s.rows) lines.push([s.loc.name, r.time || r.date, ...fields.map(f => r[f] == null ? "" : String(r[f]).replace(".", ","))].join(";"));
   download(`meteostat-${mode}-${$("from").value}_${$("to").value}.csv`, lines.join("\n"), "text/csv");
@@ -448,7 +518,8 @@ function renderConf() {
     <button class="x" data-del="${i}" aria-label="Ort entfernen">×</button>
     <div class="geo"><input data-f="lat" placeholder="Breite" inputmode="decimal" value="${esc(l.lat)}"><input data-f="lon" placeholder="Länge" inputmode="decimal" value="${esc(l.lon)}"><input data-f="alt" placeholder="Höhe m" inputmode="numeric" value="${esc(l.alt)}"></div>
   </div>`).join("") || `<p class="msg">Noch keine Orte.</p>`;
-  $("parList").innerHTML = Object.entries(PARAMS).map(([k, P]) => `<label><input type="checkbox" value="${k}" ${cfg.params.includes(k) ? "checked" : ""}>${P.lbl}${P.d ? "" : " <small>(nur stündlich)</small>"}</label>`).join("");
+  $("normIn").checked = !!cfg.normals; $("normPer").value = cfg.normPeriod || "1991-2020";
+  $("parList").innerHTML = Object.entries(PARAMS).map(([k, P]) => `<label><input type="checkbox" value="${k}" ${cfg.params.includes(k) ? "checked" : ""}>${P.lbl}${!P.d ? " <small>(nur stündlich)</small>" : !P.m ? " <small>(nicht monatlich)</small>" : ""}</label>`).join("");
 }
 function readConf() {
   cfg.apiKey = $("key").value.trim(); cfg.tz = $("tz").value.trim() || "Europe/Berlin"; cfg.host = $("host").value.trim() || DEFAULT_CONFIG.host;
@@ -464,7 +535,8 @@ function readConf() {
     if (o.name) o.name = row.querySelector("[data-f=name]").value.trim();
     return o;
   }).filter(o => o.station || (o.lat && o.lon));
-  cfg.params = [...$("parList").querySelectorAll("input:checked")].map(c => c.value);
+  cfg.params = [...$("parList").querySelectorAll("#parList input:checked")].map(c => c.value);
+  cfg.normals = $("normIn").checked; cfg.normPeriod = $("normPer").value;
 }
 $("locList").onclick = e => {
   const d = e.target.closest("[data-del]"); if (!d) return;
