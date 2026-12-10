@@ -110,8 +110,13 @@ progress{width:100%;height:6px;margin-top:10px}
     </div>
     <div class="row">
       <div><label class="l" for="quotaIn">Anfragen pro Monat</label><input id="quotaIn" inputmode="numeric"></div>
+      <div><label class="l" for="resetIn">Zähler zurücksetzen am</label><input id="resetIn" type="date"></div>
+    </div>
+    <div class="row">
+      <div><label class="l" for="usedIn">Bereits verbraucht</label><input id="usedIn" inputmode="numeric"></div>
       <div><label class="l">&nbsp;</label><button class="btn sm" id="qReset" style="width:100%">Zähler auf 0 setzen</button></div>
     </div>
+    <p class="msg" id="resetInfo"></p>
   </section>
   <section class="card">
     <h2>Orte</h2>
@@ -215,9 +220,19 @@ function renderQuery() {
 // ---------- Kontingent ----------
 // Bevorzugt die Angaben, die RapidAPI mit jeder Antwort mitschickt (x-ratelimit-requests-*).
 // Liefert der Browser diese nicht, zählt die App die Anfragen dieses Geräts im Kalendermonat.
-const monthKey = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`; };
+// Abrechnungszeitraum: beginnt jeden Monat am Tag des eingetragenen Rücksetzdatums (ohne Angabe: am 1.)
+const resetDay = d => (d ? parseYmd(d).getDate() : 1);
+const onDay = (y, m, day) => new Date(y, m, Math.min(day, new Date(y, m + 1, 0).getDate()));
+function periodStart(d = cfg.resetDate) {
+  const t = new Date(), t0 = new Date(t.getFullYear(), t.getMonth(), t.getDate()), day = resetDay(d);
+  const s = onDay(t.getFullYear(), t.getMonth(), day);
+  return s > t0 ? onDay(t.getFullYear(), t.getMonth() - 1, day) : s;
+}
+const nextReset = (d = cfg.resetDate) => { const s = periodStart(d); return onDay(s.getFullYear(), s.getMonth() + 1, resetDay(d)); };
+const monthKey = (d = cfg.resetDate) => ymd(periodStart(d));
 function loadQuota() {
   const q = store.get("ms-quota", {month: monthKey(), used: 0});
+  if (/^\d{4}-\d{2}$/.test(q.month)) q.month += "-01"; // älteres Format
   if (q.month !== monthKey()) { q.month = monthKey(); q.used = 0; }
   if (q.reset && Date.now() > q.reset) { q.remaining = null; q.reset = null; }
   return q;
@@ -230,6 +245,7 @@ function noteQuota(r) {
     q.reset = rs ? Date.now() + +rs * 1000 : null; q.at = Date.now();
   }
   store.set("ms-quota", q); renderQuota();
+  $("usedIn").value = q.used;
 }
 function queryCost() {
   if (!$("from").value || !$("to").value) return 0;
@@ -247,7 +263,7 @@ function renderQuota() {
   const dm = t => new Date(t).toLocaleDateString("de-DE", {day: "2-digit", month: "2-digit"});
   $("qtxt").innerHTML = exact
     ? `Noch <b>${left}</b> von ${limit} Anfragen` + (q.reset ? ` · erneuert am ${dm(q.reset)}` : "") + ` <small>(laut RapidAPI, Stand ${new Date(q.at).toLocaleString("de-DE", {day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit"})})</small>`
-    : `Noch ca. <b>${left}</b> von ${limit} Anfragen <small>(gezählt auf diesem Gerät, ${q.used} in diesem Monat)</small>`;
+    : `Noch ca. <b>${left}</b> von ${limit} Anfragen · erneuert am ${dm(nextReset())} <small>(gezählt auf diesem Gerät, ${q.used} seit ${dm(periodStart())})</small>`;
   const c = queryCost();
   $("qcost").textContent = c ? `Diese Abfrage: ${c === 1 ? "1 Anfrage" : `bis zu ${c} Anfragen`}` + (c > left ? " – mehr als noch verfügbar!" : "") : "";
 }
@@ -425,6 +441,7 @@ function download(name, text, type) {
 // ---------- Konfiguration ----------
 function renderConf() {
   $("key").value = cfg.apiKey; $("tz").value = cfg.tz; $("host").value = cfg.host; $("quotaIn").value = cfg.quota;
+  $("resetIn").value = cfg.resetDate || ""; $("usedIn").value = loadQuota().used; showResetInfo();
   $("locList").innerHTML = cfg.locations.map((l, i) => `<div class="loc" data-i="${i}">
     <input data-f="name" placeholder="Name" value="${esc(l.name)}">
     <input data-f="station" placeholder="Stations-ID" inputmode="numeric" value="${esc(l.station)}">
@@ -436,6 +453,12 @@ function renderConf() {
 function readConf() {
   cfg.apiKey = $("key").value.trim(); cfg.tz = $("tz").value.trim() || "Europe/Berlin"; cfg.host = $("host").value.trim() || DEFAULT_CONFIG.host;
   cfg.quota = Math.max(1, parseInt($("quotaIn").value, 10) || 500);
+  // Zähler übernehmen: geänderter Rücksetztag oder von Hand korrigierter Verbrauch
+  const q = loadQuota(), used = parseInt($("usedIn").value, 10);
+  cfg.resetDate = $("resetIn").value || "";
+  q.month = monthKey();
+  if (!isNaN(used) && used >= 0) q.used = used;
+  store.set("ms-quota", q);
   cfg.locations = [...$("locList").querySelectorAll(".loc")].map(row => {
     const o = {}; for (const inp of row.querySelectorAll("[data-f]")) { const v = inp.value.trim(); if (v) o[inp.dataset.f] = v.replace(",", "."); }
     if (o.name) o.name = row.querySelector("[data-f=name]").value.trim();
@@ -489,7 +512,12 @@ function importJson(text) {
     renderConf(); $("cmsg").textContent = `Übernommen: ${cfg.locations.length} Orte, ${cfg.params.length} Messgrößen. Zum Sichern „Speichern“ tippen.`;
   } catch { $("cmsg").textContent = "Ungültiges JSON – erwartet wird ein Objekt mit „locations“."; }
 }
-$("qReset").onclick = () => { store.set("ms-quota", {month: monthKey(), used: 0}); $("cmsg").textContent = "Anfragezähler zurückgesetzt."; };
+$("qReset").onclick = () => { store.set("ms-quota", {month: monthKey($("resetIn").value), used: 0}); $("usedIn").value = 0; $("resetInfo").textContent = "Anfragezähler auf 0 gesetzt."; };
+function showResetInfo() {
+  const d = $("resetIn").value, dm = t => t.toLocaleDateString("de-DE", {day: "2-digit", month: "2-digit", year: "numeric"});
+  $("resetInfo").textContent = (d ? `Wiederholt sich monatlich am ${resetDay(d)}.` : "Ohne Datum: jeweils am Monatsersten.") + ` Nächste Rücksetzung: ${dm(nextReset(d))}.`;
+}
+$("resetIn").onchange = showResetInfo;
 $("impGo").onclick = () => importJson($("impTxt").value);
 $("impFile").onchange = async e => { const f = e.target.files[0]; if (f) importJson(await f.text()); e.target.value = ""; };
 $("reset").onclick = () => { const k = cfg.apiKey; cfg = structuredClone(DEFAULT_CONFIG); cfg.apiKey = k; renderConf(); $("cmsg").textContent = "Beispiel geladen."; };
