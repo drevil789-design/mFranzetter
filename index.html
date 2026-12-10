@@ -40,6 +40,12 @@ textarea{min-height:120px;font-family:ui-monospace,monospace;font-size:13px}
 .btn.sm{min-height:40px;padding:0 12px;font-weight:600;font-size:14px}
 .icon{background:transparent;border:1px solid #ffffff44;color:#fff;border-radius:10px;min-height:40px;padding:0 12px;font:inherit;font-size:14px;cursor:pointer}
 .msg{font-size:14px;color:var(--mute);margin:8px 2px}
+.quota{margin-top:12px;font-size:14px;color:var(--mute)}
+.quota b{color:var(--ink);font-variant-numeric:tabular-nums}
+.qbar{height:8px;border-radius:4px;background:var(--line);overflow:hidden;margin-bottom:6px}
+.qbar i{display:block;height:100%;width:0;background:var(--acc);border-radius:4px;transition:width .3s}
+.qbar i.low{background:#c99a06}.qbar i.out{background:var(--warn)}
+@media(prefers-reduced-motion:reduce){.qbar i{transition:none}}
 .msg.err{color:var(--warn);font-weight:600}
 .banner{background:#f7e46333;border:1px solid #c9b52a;border-radius:10px;padding:8px 12px;font-size:14px;margin-bottom:12px}
 .chart h3{font-size:15px;margin:0 0 6px;display:flex;justify-content:space-between;gap:8px}
@@ -86,6 +92,7 @@ progress{width:100%;height:6px;margin-top:10px}
     </div>
     <button class="btn pri" id="go">Daten abrufen</button>
     <progress id="prog" class="hidden" max="1" value="0"></progress>
+    <div class="quota hidden" id="quota"><div class="qbar"><i id="qfill"></i></div><div id="qtxt"></div><div id="qcost"></div></div>
     <div class="msg" id="qmsg"></div>
   </section>
   <div id="charts"></div>
@@ -100,6 +107,10 @@ progress{width:100%;height:6px;margin-top:10px}
     <div class="row">
       <div><label class="l" for="tz">Zeitzone (stündlich)</label><input id="tz"></div>
       <div><label class="l" for="host">API-Host</label><input id="host"></div>
+    </div>
+    <div class="row">
+      <div><label class="l" for="quotaIn">Anfragen pro Monat</label><input id="quotaIn" inputmode="numeric"></div>
+      <div><label class="l">&nbsp;</label><button class="btn sm" id="qReset" style="width:100%">Zähler auf 0 setzen</button></div>
     </div>
   </section>
   <section class="card">
@@ -139,6 +150,7 @@ const DEFAULT_CONFIG = {
   apiKey: "",
   host: "meteostat.p.rapidapi.com",
   tz: "Europe/Berlin",
+  quota: 500,
   // Koordinaten statt Stations-ID: Meteostat interpoliert aus den nächstgelegenen Stationen
   locations: [
     {name: "Lichterfelde (Schorfheide)", lat: "52.87", lon: "13.76", alt: "60"},
@@ -197,6 +209,47 @@ function renderQuery() {
   if (ui.preset >= 0) applyPreset(ui.preset);
   else { $("from").value = ui.from || ""; $("to").value = ui.to || ""; }
   $("demoBanner").classList.toggle("hidden", !!cfg.apiKey);
+  renderQuota();
+}
+
+// ---------- Kontingent ----------
+// Bevorzugt die Angaben, die RapidAPI mit jeder Antwort mitschickt (x-ratelimit-requests-*).
+// Liefert der Browser diese nicht, zählt die App die Anfragen dieses Geräts im Kalendermonat.
+const monthKey = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`; };
+function loadQuota() {
+  const q = store.get("ms-quota", {month: monthKey(), used: 0});
+  if (q.month !== monthKey()) { q.month = monthKey(); q.used = 0; }
+  if (q.reset && Date.now() > q.reset) { q.remaining = null; q.reset = null; }
+  return q;
+}
+function noteQuota(r) {
+  const q = loadQuota(); q.used++;
+  const rem = r.headers.get("x-ratelimit-requests-remaining"), lim = r.headers.get("x-ratelimit-requests-limit"), rs = r.headers.get("x-ratelimit-requests-reset");
+  if (rem != null && rem !== "") {
+    q.remaining = +rem; if (lim) q.limit = +lim;
+    q.reset = rs ? Date.now() + +rs * 1000 : null; q.at = Date.now();
+  }
+  store.set("ms-quota", q); renderQuota();
+}
+function queryCost() {
+  if (!$("from").value || !$("to").value) return 0;
+  const span = Math.round((parseYmd($("to").value) - parseYmd($("from").value)) / 864e5) + 1;
+  return span < 1 ? 0 : ui.sel.length * Math.ceil(span / CHUNK[ui.mode]);
+}
+function renderQuota() {
+  $("quota").classList.toggle("hidden", !cfg.apiKey);
+  if (!cfg.apiKey) return;
+  const q = loadQuota(), exact = q.remaining != null;
+  const limit = (exact && q.limit) || +cfg.quota || 500;
+  const left = Math.max(0, exact ? q.remaining : limit - q.used);
+  const f = $("qfill"); f.style.width = (left / limit * 100) + "%";
+  f.className = left === 0 ? "out" : left < limit * .15 ? "low" : "";
+  const dm = t => new Date(t).toLocaleDateString("de-DE", {day: "2-digit", month: "2-digit"});
+  $("qtxt").innerHTML = exact
+    ? `Noch <b>${left}</b> von ${limit} Anfragen` + (q.reset ? ` · erneuert am ${dm(q.reset)}` : "") + ` <small>(laut RapidAPI, Stand ${new Date(q.at).toLocaleString("de-DE", {day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit"})})</small>`
+    : `Noch ca. <b>${left}</b> von ${limit} Anfragen <small>(gezählt auf diesem Gerät, ${q.used} in diesem Monat)</small>`;
+  const c = queryCost();
+  $("qcost").textContent = c ? `Diese Abfrage: ${c === 1 ? "1 Anfrage" : `bis zu ${c} Anfragen`}` + (c > left ? " – mehr als noch verfügbar!" : "") : "";
 }
 function applyPreset(i) {
   const days = PRESETS[ui.mode][i][1], today = new Date();
@@ -220,6 +273,7 @@ $("presets").onclick = e => {
 for (const id of ["from", "to"]) $(id).onchange = () => {
   ui.preset = -1; ui.from = $("from").value; ui.to = $("to").value; store.set("ms-ui", ui);
   for (const c of $("presets").children) c.setAttribute("aria-pressed", "false");
+  renderQuota();
 };
 
 // ---------- Datenabruf ----------
@@ -227,6 +281,7 @@ async function api(path, params) {
   const url = `https://${cfg.host}${path}?${new URLSearchParams(params)}`;
   if (cache.has(url)) return cache.get(url);
   const r = await fetch(url, {headers: {"x-rapidapi-key": cfg.apiKey, "x-rapidapi-host": cfg.host}});
+  noteQuota(r);
   if (r.status === 401 || r.status === 403) throw new Error("API-Schlüssel ungültig oder kein Abo für die Meteostat-API.");
   if (r.status === 429) throw new Error("Anfragelimit erreicht – bitte kurz warten oder Zeitraum verkleinern.");
   if (!r.ok) throw new Error(`Fehler ${r.status} beim Abruf.`);
@@ -369,7 +424,7 @@ function download(name, text, type) {
 
 // ---------- Konfiguration ----------
 function renderConf() {
-  $("key").value = cfg.apiKey; $("tz").value = cfg.tz; $("host").value = cfg.host;
+  $("key").value = cfg.apiKey; $("tz").value = cfg.tz; $("host").value = cfg.host; $("quotaIn").value = cfg.quota;
   $("locList").innerHTML = cfg.locations.map((l, i) => `<div class="loc" data-i="${i}">
     <input data-f="name" placeholder="Name" value="${esc(l.name)}">
     <input data-f="station" placeholder="Stations-ID" inputmode="numeric" value="${esc(l.station)}">
@@ -380,6 +435,7 @@ function renderConf() {
 }
 function readConf() {
   cfg.apiKey = $("key").value.trim(); cfg.tz = $("tz").value.trim() || "Europe/Berlin"; cfg.host = $("host").value.trim() || DEFAULT_CONFIG.host;
+  cfg.quota = Math.max(1, parseInt($("quotaIn").value, 10) || 500);
   cfg.locations = [...$("locList").querySelectorAll(".loc")].map(row => {
     const o = {}; for (const inp of row.querySelectorAll("[data-f]")) { const v = inp.value.trim(); if (v) o[inp.dataset.f] = v.replace(",", "."); }
     if (o.name) o.name = row.querySelector("[data-f=name]").value.trim();
@@ -433,6 +489,7 @@ function importJson(text) {
     renderConf(); $("cmsg").textContent = `Übernommen: ${cfg.locations.length} Orte, ${cfg.params.length} Messgrößen. Zum Sichern „Speichern“ tippen.`;
   } catch { $("cmsg").textContent = "Ungültiges JSON – erwartet wird ein Objekt mit „locations“."; }
 }
+$("qReset").onclick = () => { store.set("ms-quota", {month: monthKey(), used: 0}); $("cmsg").textContent = "Anfragezähler zurückgesetzt."; };
 $("impGo").onclick = () => importJson($("impTxt").value);
 $("impFile").onchange = async e => { const f = e.target.files[0]; if (f) importJson(await f.text()); e.target.value = ""; };
 $("reset").onclick = () => { const k = cfg.apiKey; cfg = structuredClone(DEFAULT_CONFIG); cfg.apiKey = k; renderConf(); $("cmsg").textContent = "Beispiel geladen."; };
